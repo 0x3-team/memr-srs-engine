@@ -1,8 +1,8 @@
 # Sources
 
-- Engine source id: `d8b5ba045d3a` (published tag `engine-d8b5ba045d3a`)
+- Engine source id: `451374aa8d0f` (published tag `engine-451374aa8d0f`)
 - Source repository: https://github.com/0x3-team/memr-srs-engine
-- Memr commit: `657382c9fb6c072de01894f702c36c759424bc95`
+- Memr commit: `1cdd750f549a0204d33416c56faf4c8914816053`
 - Build: `docker build -f srs-engine/Dockerfile.cloud .` from the bundle root
 - The Node binary comes from the public `node:24-bookworm-slim` image.
 

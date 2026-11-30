@@ -17,8 +17,14 @@ Collection transfers (the hosted EngineHost's container channel):
 With MEMR_SRS_REQUIRE_RESTORE=1 (cloud mode) the shim also exposes:
   POST /restore     Install a verified zstd snapshot, then open the collection.
   GET /snapshot     Stream a zstd-consistent copy of the open collection.
-  GET /media-index  List media files with sizes and SHA-256 digests.
-  GET /media/<name> Stream one media file.
+  GET /media-index  List media files ("files") and Anki's media trash
+                    ("trash") with sizes and SHA-256 digests.
+  GET /media/<name>[?area=trash]  Stream one media (or trashed) file.
+  PUT /media/<name>[?area=trash]  Install one media (or trashed) file; an
+                    x-media-sha256 header, when sent, must match the body.
+The container disk is ephemeral: the hosted EngineHost copies media out
+through the GET routes before it acknowledges a change, and back in through
+PUT after every restore (LA-E10).
 In cloud mode no engine starts and no collection may be opened until a
 restore succeeds; POST /rpc, /snapshot and /media* answer 409 beforehand.
 
@@ -56,6 +62,9 @@ MAX_CHUNK_LINE_BYTES = 4096
 MAX_RESTORE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_COLLECTION_BYTES = 8 * 1024 * 1024 * 1024
 MEDIA_MAX_NAME_BYTES = 255
+# Media areas the cloud routes address: the collection's media folder and
+# Anki's media trash beside it (see memr_srs_engine/handlers/media.py).
+MEDIA_AREAS = {"media": "collection.media", "trash": "media.trash"}
 # Transfers match the Memr upload gateway's limits: a 2 GiB upload cap
 # (MEMR_SRS_UPLOAD_MAX_BYTES may only lower it), a 64 MiB free-space reserve
 # and a download token that stays claimable for ten minutes at most.
@@ -874,10 +883,15 @@ def _fsync_directory(directory: Path) -> None:
 
 
 def _valid_media_name(name: str) -> bool:
-    """Media names are single UTF-8 path components of at most 255 bytes."""
+    """Media names are single UTF-8 path components of at most 255 bytes.
+
+    Any name Anki's media folder can hold is accepted ("a..b.png", ".hidden",
+    "con.png", "why?.png"): the host puts every one back after a restart. A
+    single component that is not "." or ".." cannot leave the folder.
+    """
     if not name or name in (".", ".."):
         return False
-    if "/" in name or "\\" in name or ".." in name:
+    if "/" in name or "\\" in name:
         return False
     if len(name.encode("utf-8")) > MEDIA_MAX_NAME_BYTES:
         return False
@@ -1126,6 +1140,11 @@ class CloudShim:
         self._restoring = False
         self._stopping = False
         self._closed = False
+        # (area, name) -> ((ino, size, mtime_ns, ctime_ns), sha256). The host
+        # reads the index before every snapshot, so an unchanged file is only
+        # stat()ed, never re-hashed.
+        self._digests: dict[tuple[str, str], tuple[tuple[int, int, int, int], str]] = {}
+        self._digest_lock = threading.Lock()
 
     def health(self) -> tuple[int, dict[str, object]]:
         with self._cond:
@@ -1410,40 +1429,109 @@ class CloudShim:
                 except OSError:
                     pass
 
-    def _media_dir(self) -> Path:
-        return self.collection_dir / "collection.media"
+    def _media_dir(self, area: str = "media") -> Path:
+        return self.collection_dir / MEDIA_AREAS[area]
+
+    def _digest(self, area: str, child: Path, info: os.stat_result) -> str:
+        signature = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        key = (area, child.name)
+        with self._digest_lock:
+            cached = self._digests.get(key)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        digest = _sha256_file(child)
+        with self._digest_lock:
+            self._digests[key] = (signature, digest)
+        return digest
+
+    def _index_area(self, area: str) -> list[dict[str, object]] | None:
+        """Every regular file of one media area, or None when the folder does not exist.
+
+        The host deletes the bucket copy of a file it knew and no longer finds here,
+        so the index must never be partial: only a file that vanished while it was
+        read (FileNotFoundError) is left out. Any other error reading the folder or a
+        file fails the whole index, and a missing folder is reported as such (None),
+        never as an empty one.
+        """
+        directory = self._media_dir(area)
+        try:
+            folder = directory.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(folder.st_mode):
+            raise OSError(errno.ENOTDIR, "The media folder is not a directory.", str(directory))
+        entries: list[dict[str, object]] = []
+        seen: set[str] = set()
+        for child in sorted(directory.iterdir(), key=lambda entry: entry.name):
+            name = child.name
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError:
+                # Not addressable through /media/<name> at all; no host ever knew it.
+                continue
+            try:
+                info = child.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                digest = self._digest(area, child, info)
+            except FileNotFoundError:
+                # Rotated away while the index was being read.
+                continue
+            entries.append({"name": name, "bytes": info.st_size, "sha256": digest})
+            seen.add(name)
+        with self._digest_lock:
+            for key in [key for key in self._digests if key[0] == area and key[1] not in seen]:
+                del self._digests[key]
+        return entries
 
     def media_index(self) -> dict[str, object]:
+        """{"files": [...] | null, "trash": [...] | null}; null means the folder is missing."""
         self._require_shim()
-        directory = self._media_dir()
-        entries: list[dict[str, object]] = []
-        if not directory.is_dir():
-            return {"files": entries}
-        for child in sorted(directory.iterdir(), key=lambda entry: entry.name):
-            try:
-                if not child.is_file() or child.is_symlink():
-                    continue
-                name = child.name
-                name.encode("utf-8")
-                entries.append({"name": name, "bytes": child.stat().st_size, "sha256": _sha256_file(child)})
-            except (UnicodeEncodeError, OSError):
-                # Unencodable names are unaddressable, and files may rotate
-                # away while the index is being read.
-                continue
-        return {"files": entries}
+        return {"files": self._index_area("media"), "trash": self._index_area("trash")}
 
-    def media_file(self, raw_name: str) -> Path:
-        self._require_shim()
+    def _media_name(self, raw_name: str) -> str:
         try:
             name = unquote(raw_name, errors="strict")
         except (UnicodeDecodeError, ValueError):
             raise ShimError("invalid_params", "Invalid media name.", status=400) from None
         if not _valid_media_name(name):
             raise ShimError("invalid_params", "Invalid media name.", status=400)
-        path = self._media_dir() / name
+        return name
+
+    def media_file(self, raw_name: str, area: str = "media") -> Path:
+        self._require_shim()
+        name = self._media_name(raw_name)
+        path = self._media_dir(area) / name
         if not path.is_file() or path.is_symlink():
             raise ShimError("not_found", "Not found.", status=404)
         return path
+
+    def media_put_target(self, raw_name: str, area: str = "media") -> tuple[Path, Path]:
+        """(staging path, final path) for one PUT /media body; refuses before staging."""
+        self._require_shim()
+        name = self._media_name(raw_name)
+        directory = self._media_dir(area)
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise ShimError("engine_unavailable", "The media directory is unavailable.", status=503)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = directory / name
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise ShimError("invalid_params", "Invalid media name.", status=400)
+        # Staged beside the collection (same filesystem, so os.replace stays
+        # atomic) and never inside the media folder Anki and the index scan.
+        return self.collection_dir / f"media-put-{uuid.uuid4().hex}.tmp", target
+
+    def media_installed(self, area: str, target: Path, digest: str) -> None:
+        """Remember the digest of a file PUT just installed (no re-hash on index)."""
+        try:
+            info = target.lstat()
+        except OSError:
+            return
+        with self._digest_lock:
+            self._digests[(area, target.name)] = (
+                (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns),
+                digest,
+            )
 
 
 def _read_chunked_body(rfile, max_bytes: int) -> bytes:
@@ -1595,6 +1683,26 @@ def _stream_request_body(handler: BaseHTTPRequestHandler, sink, max_bytes: int, 
         remaining -= len(piece)
         total += len(piece)
     return total
+
+
+def _request_media_area(handler: BaseHTTPRequestHandler) -> str:
+    """?area= of a /media/<name> request: "media" (default) or "trash"."""
+    values = parse_qs(urlsplit(handler.path).query, keep_blank_values=True).get("area", [])
+    if len(values) > 1 or (values and values[0] not in MEDIA_AREAS):
+        raise ShimError("invalid_params", "Invalid media area.", status=400)
+    return values[0] if values else "media"
+
+
+class _HashingSink:
+    """File writer that also digests what it writes (PUT /media verification)."""
+
+    def __init__(self, handle):
+        self._handle = handle
+        self.digest = hashlib.sha256()
+
+    def write(self, chunk: bytes) -> int:
+        self.digest.update(chunk)
+        return self._handle.write(chunk)
 
 
 class ShimHTTPServer(ThreadingHTTPServer):
@@ -1882,7 +1990,7 @@ class _ShimRequestHandler(BaseHTTPRequestHandler):
             )
             return
         try:
-            path = media_fn(raw_name)
+            path = media_fn(raw_name, _request_media_area(self))
             size = path.stat().st_size
         except ShimError as exc:
             self._send_json(exc.status, {"error": {"code": exc.code, "message": exc.message}}, head_only=head_only)
@@ -1902,6 +2010,77 @@ class _ShimRequestHandler(BaseHTTPRequestHandler):
             )
             return
         self._stream_file(path, size, head_only=head_only)
+
+    def _handle_media_put(self, raw_name: str) -> None:
+        """Install one media/trash file: stage, verify, fsync, then rename."""
+        shim = self.server.shim  # type: ignore[attr-defined]
+        target_fn = getattr(shim, "media_put_target", None)
+        if target_fn is None:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": {"code": "not_found", "message": "Not found."}},
+                close=True,
+            )
+            return
+        staging: Path | None = None
+        try:
+            area = _request_media_area(self)
+            expected = self.headers.get("x-media-sha256")
+            if expected is not None and not SHA256_RE.fullmatch(expected):
+                raise ShimError("invalid_params", "The x-media-sha256 header is invalid.", status=400)
+            declared = _upload_content_length(self, MAX_UPLOAD_BYTES)
+            staging, target = target_fn(raw_name, area)
+            _require_upload_space(target.parent, declared if declared is not None else UPLOAD_CHUNK_BYTES)
+            descriptor = os.open(
+                staging,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+            with os.fdopen(descriptor, "wb") as handle:
+                sink = _HashingSink(handle)
+                written = _stream_request_body(self, sink, MAX_UPLOAD_BYTES, "Media file exceeds the size limit.")
+                handle.flush()
+                os.fsync(handle.fileno())
+            digest = sink.digest.hexdigest()
+            if declared is not None and written != declared:
+                raise ShimError("invalid_params", "The media body did not match its Content-Length.", status=400)
+            if expected is not None and digest != expected.lower():
+                raise ShimError("invalid_params", "The media body does not match x-media-sha256.", status=400)
+            os.chmod(staging, 0o644)
+            os.replace(staging, target)
+            staging = None
+            _fsync_directory(target.parent)
+            shim.media_installed(area, target, digest)
+            self._send_json(HTTPStatus.OK, {"name": target.name, "bytes": written, "sha256": digest})
+        except ShimError as exc:
+            # The body may be unread or partly read: never reuse the connection.
+            self._send_json(exc.status, {"error": {"code": exc.code, "message": exc.message}}, close=True)
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                self._send_json(
+                    HTTPStatus.INSUFFICIENT_STORAGE,
+                    {"error": {"code": "conflict", "message": "There is not enough free storage for this media file."}},
+                    close=True,
+                )
+            else:
+                self._send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": {"code": "engine_unavailable", "message": "The shim could not store the media file."}},
+                    close=True,
+                )
+        finally:
+            if staging is not None:
+                try:
+                    staging.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def do_PUT(self) -> None:
+        path = urlsplit(self.path).path
+        if path.startswith("/media/"):
+            self._handle_media_put(path[len("/media/"):])
+            return
+        self._method_not_allowed()
 
     def _handle_healthz(self, *, head_only: bool = False) -> None:
         status, payload = self.server.shim.health()  # type: ignore[attr-defined]
@@ -2180,7 +2359,6 @@ class _ShimRequestHandler(BaseHTTPRequestHandler):
                 {"error": {"code": "not_found", "message": "Not found."}},
             )
 
-    do_PUT = _method_not_allowed
     do_DELETE = _method_not_allowed
     do_PATCH = _method_not_allowed
     do_OPTIONS = _method_not_allowed

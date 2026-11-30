@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONHASHSEED=0
 
-# Sync transport tests and native sync bridge require Node 24's built-in zstd streams.
+# The native sync bridge requires Node 24's built-in zstd streams.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 
 RUN apt-get update \
@@ -30,7 +30,6 @@ COPY srs-engine/launch.py /app/srs-engine/launch.py
 COPY srs-engine/http_shim.py /app/srs-engine/http_shim.py
 COPY srs-engine/memr_srs_engine /app/srs-engine/memr_srs_engine
 COPY srs-engine/licenses /app/srs-engine/licenses
-COPY srs-engine/tests /app/srs-engine/tests
 
 RUN chmod -R u=rwX,go=rX /app /opt/memr/venv \
     && groupadd --gid 10001 memr \
