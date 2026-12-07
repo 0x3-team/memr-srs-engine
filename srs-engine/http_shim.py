@@ -45,6 +45,7 @@ import queue
 import re
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -1104,6 +1105,20 @@ class DownloadRegistry:
         return path, size
 
 
+def _collection_counts(collection_path: Path) -> tuple[int, int] | None:
+    """Read uncapped (notes, cards) counts directly from collection.anki2, or None."""
+    try:
+        conn = sqlite3.connect(f"file:{collection_path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            notes_row = conn.execute("SELECT COUNT(*) FROM notes").fetchone()
+            cards_row = conn.execute("SELECT COUNT(*) FROM cards").fetchone()
+            return (int(notes_row[0]), int(cards_row[0]))
+        finally:
+            conn.close()
+    except (sqlite3.Error, TypeError, ValueError, OSError):
+        return None
+
+
 class CloudShim:
     """Cloud-mode shim: the engine opens only via a verified POST /restore.
 
@@ -1223,8 +1238,10 @@ class CloudShim:
             raise ShimError("invalid_params", "The x-snapshot-sha256 header is missing or invalid.", status=400)
         if sha_header is not None and _sha256_file(incoming) != sha_header.lower():
             raise ShimError("invalid_params", "The snapshot body does not match x-snapshot-sha256.", status=400)
+        counts: tuple[int, int] | None = (0, 0)
         if not fresh:
             self._install_snapshot(incoming)
+            counts = _collection_counts(self.collection_path)
         shim = EngineShim(self.collection_dir, **self._kwargs)
         try:
             shim.start()
@@ -1243,9 +1260,9 @@ class CloudShim:
                 shim.shutdown()
                 raise ShimError("engine_unavailable", "The review engine is unavailable.", status=503)
             self._shim = shim
-        notes = shim.call("search.notes", {"search": ""})["result"]["noteIds"]
-        cards = shim.call("search.cards", {"search": ""})["result"]["cardIds"]
-        return {"ok": True, "notes": len(notes), "cards": len(cards)}
+        if counts is None:
+            return {"ok": True}
+        return {"ok": True, "notes": counts[0], "cards": counts[1]}
 
     def _install_snapshot(self, incoming: Path) -> None:
         """Decompress a verified zstd body into collection.anki2 atomically."""

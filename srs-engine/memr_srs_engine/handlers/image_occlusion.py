@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 
 from ..errors import EngineError
 from ..registry import method
+from ..render import first_img_src
 from .decks import _deck, _result
 from .notes import _fields, _model, _note, _tags, _text
 
@@ -179,10 +180,10 @@ def _io_note(col, note_id):
     if model.get("originalStockKind") != 6:
         raise EngineError("invalid_params", "The requested note is not an image-occlusion note.")
     indexes = col._backend.get_image_occlusion_fields(model["id"])
-    match = re.search(r'<img\s+[^>]*src\s*=\s*"([^"]+)"', note.fields[indexes.image])
-    if not match:
+    raw_src = first_img_src(note.fields[indexes.image])
+    if not raw_src:
         raise EngineError("invalid_params", "The occlusion note has no safe media image reference.")
-    filename = _filename(match[1])
+    filename = _filename(raw_src)
     _media_path(col, filename, required=False)
     native = col.get_image_occlusion_note(int(note_id))
     if not native.HasField("note"):

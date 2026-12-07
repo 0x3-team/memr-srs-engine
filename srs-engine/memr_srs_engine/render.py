@@ -136,8 +136,62 @@ def _owned_body_class(col, card):
     return ""
 
 
-_OCCLUSION_IMAGE = re.compile(r'<img\s+[^>]*src\s*=\s*"([^"]+)"')
 _CHARACTER_REFERENCE = re.compile(r"&(?:#[0-9]+;?|#[xX][0-9A-Fa-f]+;?|[A-Za-z0-9]+;?)")
+
+
+def _extract_double_quoted_src(attrs: str) -> str | None:
+    """Return the first non-empty double-quoted src attribute inside an <img ...> tag slice."""
+    cursor = 0
+    length = len(attrs)
+    while cursor < length:
+        pos = attrs.find("src", cursor)
+        if pos < 0:
+            return None
+        if pos > 0 and not (attrs[pos - 1].isspace() or attrs[pos - 1] == "/"):
+            cursor = pos + 3
+            continue
+        idx = pos + 3
+        while idx < length and attrs[idx].isspace():
+            idx += 1
+        if idx >= length or attrs[idx] != "=":
+            cursor = pos + 3
+            continue
+        idx += 1
+        while idx < length and attrs[idx].isspace():
+            idx += 1
+        if idx >= length or attrs[idx] != '"':
+            cursor = idx
+            continue
+        val_start = idx + 1
+        val_end = attrs.find('"', val_start)
+        if val_end < 0:
+            return None
+        if val_end > val_start:
+            return attrs[val_start:val_end]
+        cursor = val_end + 1
+    return None
+
+
+def first_img_src(field: str) -> str | None:
+    """Find the first double-quoted src attribute in an <img ...> tag in linear time."""
+    cursor = 0
+    length = len(field)
+    while cursor < length:
+        start = field.find("<img", cursor)
+        if start < 0:
+            return None
+        after = start + 4
+        if after >= length or not field[after].isspace():
+            cursor = after
+            continue
+        end = field.find(">", after)
+        if end < 0:
+            return None
+        found = _extract_double_quoted_src(field[after:end])
+        if found is not None:
+            return found
+        cursor = end + 1
+    return None
 
 
 def _attribute_text(raw: str) -> str:
@@ -179,10 +233,9 @@ def _occlusion_image_urls(col: Collection, card: Card, *rendered: str):
     if model.get("originalStockKind") != 6:
         return rendered
     field = card.note().fields[col._backend.get_image_occlusion_fields(model["id"]).image]
-    found = _OCCLUSION_IMAGE.search(field)
-    if not found:
+    raw = first_img_src(field)
+    if not raw:
         return rendered
-    raw = found[1]
     name = _attribute_text(raw)
     if re.search(r"[/\\:?]", name):
         return rendered
