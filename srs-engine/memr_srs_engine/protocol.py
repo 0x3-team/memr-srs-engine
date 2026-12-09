@@ -224,7 +224,13 @@ class Engine:
                     self._undo_revision += 1
             result = self.progress.start(request_id, name, handler, params) if entry["longOperation"] else handler(self, params)
             if entry["mutating"] and not entry["longOperation"]:
-                self._undo_revision += 1
+                # Cancelling a read-only operation (an abandoned tags.list scan,
+                # a media check) never writes, so it must not strand a mutation's
+                # stamped Undo revision. A mutating operation's abort can land
+                # after partial writes, so it always invalidates conservatively —
+                # including a late abort that arrives while it is still running.
+                if name not in CONTROL_METHODS or self.progress.aborting_mutating_operation(params):
+                    self._undo_revision += 1
             if name == "study.undoStatus":
                 result = {**result, "revision": self.undo_revision()}
             elif entry["mutating"] and not entry["longOperation"] and name not in CONTROL_METHODS:

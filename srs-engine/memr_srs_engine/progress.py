@@ -167,6 +167,24 @@ class LongOperations:
                 raise EngineError("not_found", "The operation is unavailable.")
             return deepcopy(self.operations[key])
 
+    def aborting_mutating_operation(self, params):
+        """True only while the abort target is a running mutating operation.
+
+        Read-only operations never write; finished ones cannot write again.
+        sync.abort passes no operation id and targets the running sync.
+        """
+        kind = None
+        if type(params) is dict and type(params.get("operationId")) is str:
+            with self.lock:
+                operation = self.operations.get(params["operationId"])
+                if operation is not None and operation["status"] == "running":
+                    kind = operation["kind"]
+        else:
+            with self.lock:
+                if self.current is not None and self.operations[self.current]["status"] == "running":
+                    kind = self.operations[self.current]["kind"]
+        return kind is not None and bool(self.engine.registry.catalogue.get(kind, {}).get("mutating"))
+
     def abort(self, operation_id):
         with self.lock:
             operation = self.operations.get(operation_id)

@@ -1,15 +1,15 @@
 # Sources
 
-- Engine source id: `6c2ce74c6eea` (published tag `engine-6c2ce74c6eea`)
+- Engine source id: `8df77f6ad260` (published tag `engine-8df77f6ad260`)
 - Source repository: https://github.com/0x3-team/memr-srs-engine
-- Memr commit: `0e2c14e5774205a0ba27f1c29d3c4714e2844798`
+- Memr commit: `f6906def120e23bddf9568231c33626ee40dd22b`
 - Build: `docker build -f srs-engine/Dockerfile.cloud .` from the bundle root
 - The Node binary comes from the public `node:24-bookworm-slim` image.
 
 ## Pinned Python packages
 
 - `anki==26.9.3` — https://github.com/ankitects/anki/tree/26.09.3
-- `certifi==2026.7.22` — https://pypi.org/project/certifi/2026.7.22/
+- `certifi==2026.11.20` — https://pypi.org/project/certifi/2026.11.20/
 - `charset-normalizer==3.5.2` — https://pypi.org/project/charset-normalizer/3.5.2/
 - `decorator==5.3.1` — https://pypi.org/project/decorator/5.3.1/
 - `distro==1.9.0` (env marker: `sys_platform != 'darwin' and sys_platform != 'win32'`) — https://pypi.org/project/distro/1.9.0/
