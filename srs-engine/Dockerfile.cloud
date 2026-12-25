@@ -20,8 +20,9 @@ RUN apt-get update \
 
 COPY srs-engine/requirements.txt /app/srs-engine/requirements.txt
 
+# --no-deps: requirements.txt is the whole install, and it says what it leaves out.
 RUN python -m venv /opt/memr/venv \
-    && /opt/memr/venv/bin/python -m pip install --no-cache-dir --no-compile --require-hashes --only-binary :all: -r /app/srs-engine/requirements.txt \
+    && /opt/memr/venv/bin/python -m pip install --no-cache-dir --no-compile --no-deps --require-hashes --only-binary :all: -r /app/srs-engine/requirements.txt \
     && /opt/memr/venv/bin/python -I -B -c "import anki.collection, zstandard; zstandard.ZstdDecompressor(max_window_size=8*1024*1024)" \
     && rm -rf /opt/memr/venv/lib/python*/site-packages/pip* /opt/memr/venv/bin/pip* /root/.cache
 

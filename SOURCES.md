@@ -1,8 +1,8 @@
 # Sources
 
-- Engine source id: `8df77f6ad260` (published tag `engine-8df77f6ad260`)
+- Engine source id: `efb0bb298a81` (published tag `engine-efb0bb298a81`)
 - Source repository: https://github.com/0x3-team/memr-srs-engine
-- Memr commit: `f6906def120e23bddf9568231c33626ee40dd22b`
+- Memr commit: `7a3b30e4ebb1a5e1f475fb04e781744da84eb5b9`
 - Build: `docker build -f srs-engine/Dockerfile.cloud .` from the bundle root
 - The Node binary comes from the public `node:24-bookworm-slim` image.
 
@@ -16,7 +16,6 @@
 - `idna==3.20` — https://pypi.org/project/idna/3.20/
 - `markdown==3.10.3` (env marker: `python_full_version < '3.11'`) — https://pypi.org/project/markdown/3.10.3/
 - `markdown==3.11` (env marker: `python_full_version >= '3.11'`) — https://pypi.org/project/markdown/3.11/
-- `orjson==3.13.0` — https://pypi.org/project/orjson/3.13.0/
 - `protobuf==7.36.2` — https://pypi.org/project/protobuf/7.36.2/
 - `pysocks==1.7.1` — https://pypi.org/project/pysocks/1.7.1/
 - `requests==2.34.2` — https://pypi.org/project/requests/2.34.2/

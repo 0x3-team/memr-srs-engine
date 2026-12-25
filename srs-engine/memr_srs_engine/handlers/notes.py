@@ -663,11 +663,13 @@ def _validate_replacement(scratch, params, candidates, normalize, check_abort):
 
 
 REPLACEMENT_PROBE = r"""
-import json, pathlib, resource, sys
+import contextlib, json, pathlib, resource, sys
 sys.path.insert(0, sys.argv[1])
-from memr_srs_engine.handlers.notes import _validate_replacement
-from memr_srs_engine.errors import public_error
-from anki.collection import Collection
+# Anki may print a notice while it is imported; stdout carries only the result.
+with contextlib.redirect_stdout(sys.stderr):
+    from memr_srs_engine.handlers.notes import _validate_replacement
+    from memr_srs_engine.errors import public_error
+    from anki.collection import Collection
 directory = pathlib.Path(sys.argv[2])
 payload = json.loads((directory / 'input.json').read_text())
 col = Collection(str(directory / 'collection.anki2'))

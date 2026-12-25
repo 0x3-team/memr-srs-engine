@@ -6,7 +6,7 @@ request list on stdin. It validates a private clone against the pinned Anki
 26.9.3 backend and prints one compact JSON `{ok, reason}` result.
 """
 
-import json, os, pathlib, re, sqlite3, sys
+import contextlib, json, os, pathlib, re, sqlite3, sys
 os.umask(0o077)
 if os.name == 'posix':
     import resource
@@ -23,7 +23,9 @@ try:
     import importlib.metadata
     if importlib.metadata.version('anki') != sys.argv[1]:
         raise RuntimeError('unsupported engine version')
-    from anki.collection import Collection
+    # Anki may print a notice while it is imported; stdout carries only the result.
+    with contextlib.redirect_stdout(sys.stderr):
+        from anki.collection import Collection
 except Exception:
     result(False, 'engine')
     sys.exit(2)
